@@ -204,6 +204,8 @@ async function main() {
   const listing = await listSessions(ctx, options, { limit: 10, currentSessionId: targetId });
   assert.equal(listing.total, 5, 'two stored sessions plus three on-disk-only session directories');
   assert.equal(listing.shown.find((row) => row.id === targetId).current, true);
+  assert.equal(listing.shown.find((row) => row.id === targetId).subagent, false, 'a top-level chat is not a subagent');
+  assert.equal(listing.shown.find((row) => row.id === bareId).subagent, true, 'a bare-UUID session is a subagent');
 
   const changingRunningIds = [];
   const dynamicCtx = makeContext(persistence, { runningIds: changingRunningIds });

@@ -32,6 +32,10 @@ window.__ModuleLoader__.load({
       hidden: '另有 {count} 个未显示',
       selected: '已选 {count} 个 · {size}',
       selectedNone: '未选择会话',
+      selectArchived: '全选已归档',
+      selectArchivedHint: '选中所有已归档会话及其子代理',
+      subagentCount: '{count} 个子代理',
+      archivedCount: '{count} 个已归档',
       selectAll: '全选可删除的会话',
       selectRow: '选择会话 {title}',
       deleteSelected: '删除所选',
@@ -68,7 +72,7 @@ window.__ModuleLoader__.load({
       sessionFallback: '未命名会话',
       createdAt: '创建于 {date}',
       cannotSelectLive: '运行中的会话不能删除，请先结束它',
-      note: '删除会移除会话日志、投影缓存和无引用附件；运行中的会话必须先结束。删除不可撤销。',
+      note: '删除会移除会话日志、投影缓存和无引用附件；选中主会话会同时选中它的子代理。运行中的会话必须先结束。删除不可撤销。',
     };
 
     const en = {
@@ -87,6 +91,10 @@ window.__ModuleLoader__.load({
       hidden: '{count} more not shown',
       selected: '{count} selected · {size}',
       selectedNone: 'No sessions selected',
+      selectArchived: 'Select archived',
+      selectArchivedHint: 'Select every archived session and its subagents',
+      subagentCount: '{count} subagents',
+      archivedCount: '{count} archived',
       selectAll: 'Select all deletable sessions',
       selectRow: 'Select session {title}',
       deleteSelected: 'Delete selected',
@@ -123,7 +131,7 @@ window.__ModuleLoader__.load({
       sessionFallback: 'Untitled session',
       createdAt: 'Created {date}',
       cannotSelectLive: 'Live sessions cannot be deleted; stop the session first',
-      note: 'Deletion removes the session log, projection cache, and unreferenced attachments. Live sessions must be stopped first. This cannot be undone.',
+      note: 'Deletion removes the session log, projection cache, and unreferenced attachments. Selecting a parent chat also selects its subagents. Live sessions must be stopped first. This cannot be undone.',
     };
 
     const CSS = `
@@ -149,11 +157,18 @@ window.__ModuleLoader__.load({
 .ss-sort-btn:hover{background:var(--dsw-alias-bg-layer-2)}
 .ss-sort-active{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
 .ss-selection{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;margin-bottom:10px;border-radius:12px;background:var(--dsw-alias-bg-layer-1);min-height:44px}
+.ss-selection-actions{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap}
 .ss-select-all{display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:13px;cursor:pointer;min-width:0}
 .ss-select-all input{accent-color:var(--dsw-alias-brand-primary);width:15px;height:15px;flex:none}
 .ss-list{list-style:none;margin:0;padding:0;border-top:.5px solid var(--dsw-alias-border-l1)}
 .ss-row{display:flex;align-items:flex-start;gap:12px;padding:12px 8px;border-bottom:.5px solid var(--dsw-alias-border-l1)}
 .ss-row:hover{background:var(--dsw-alias-bg-layer-1)}
+.ss-row-child{position:relative;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 55%,transparent)}
+.ss-row-child::before{content:'';position:absolute;left:calc(var(--ss-indent, 8px) - 12px);top:0;bottom:0;width:1px;background:var(--dsw-alias-border-l1)}
+.ss-row-child:hover{background:var(--dsw-alias-bg-layer-1)}
+.ss-row-child .ss-row-title{font-weight:450}
+.ss-branch{flex:none;width:14px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;text-align:center;user-select:none}
+.ss-badge-ghost{background:transparent;border:.5px solid var(--dsw-alias-border-l1)}
 .ss-row-check{margin-top:3px;accent-color:var(--dsw-alias-brand-primary);width:15px;height:15px;flex:none}
 .ss-row-main{flex:1;min-width:0}
 .ss-row-top{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
@@ -377,26 +392,99 @@ window.__ModuleLoader__.load({
         return undefined;
       }, [confirmOpen]);
 
+      // Delegated subagents nest under their parent chat. A user fork also
+      // carries `parentSession` for lineage but stays a top-level row, so only
+      // entries the Host marks `subagent` are grouped; an orphaned subagent
+      // stays a root row with its badge instead of disappearing.
+      const childrenByParent = React.useMemo(() => {
+        const known = new Set(sessions.map((session) => session.id));
+        const map = new Map();
+        for (const session of sessions) {
+          if (session.subagent !== true) continue;
+          const parent = session.parentSession;
+          if (typeof parent !== 'string' || parent === '' || parent === session.id || !known.has(parent)) continue;
+          const list = map.get(parent);
+          if (list === undefined) map.set(parent, [session]);
+          else list.push(session);
+        }
+        for (const list of map.values()) list.sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
+        return map;
+      }, [sessions]);
+
+      const byId = React.useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions]);
+
+      const descendantIds = React.useMemo(() => {
+        const map = new Map();
+        for (const session of sessions) {
+          const stack = [...(childrenByParent.get(session.id) ?? [])];
+          if (stack.length === 0) continue;
+          const out = new Set();
+          while (stack.length > 0) {
+            const node = stack.pop();
+            if (out.has(node.id)) continue;
+            out.add(node.id);
+            for (const child of childrenByParent.get(node.id) ?? []) stack.push(child);
+          }
+          map.set(session.id, out);
+        }
+        return map;
+      }, [sessions, childrenByParent]);
+
       const visible = React.useMemo(() => {
         const needle = query.trim().toLowerCase();
-        const rows = sessions.filter((session) => {
-          if (needle === '') return true;
-          return (
-            String(session.title ?? '').toLowerCase().includes(needle) ||
-            session.id.toLowerCase().includes(needle) ||
-            String(session.cwd ?? '').toLowerCase().includes(needle)
-          );
-        });
+        const matches = (session) =>
+          needle === '' ||
+          String(session.title ?? '').toLowerCase().includes(needle) ||
+          session.id.toLowerCase().includes(needle) ||
+          String(session.cwd ?? '').toLowerCase().includes(needle);
+        const matched = new Set();
+        for (const session of sessions) {
+          if (matches(session)) matched.add(session.id);
+        }
+        // Keep a matched subagent's ancestors visible so the tree row keeps its
+        // parent instead of floating to the top level during a search.
+        if (needle !== '') {
+          for (const session of sessions) {
+            if (!matched.has(session.id)) continue;
+            let cursor = session;
+            let guard = 0;
+            while (cursor.subagent === true && guard < 64) {
+              const parentId = cursor.parentSession;
+              if (typeof parentId !== 'string' || parentId === cursor.id) break;
+              const parent = byId.get(parentId);
+              if (parent === undefined) break;
+              matched.add(parent.id);
+              cursor = parent;
+              guard += 1;
+            }
+          }
+        }
+        const rows = sessions.filter((session) => matched.has(session.id));
         rows.sort((left, right) => {
           if (sort === 'size') return right.bytes - left.bytes || (right.createdAt ?? 0) - (left.createdAt ?? 0);
           return (right.createdAt ?? 0) - (left.createdAt ?? 0) || right.bytes - left.bytes;
         });
-        return rows;
-      }, [sessions, query, sort]);
+        const entries = [];
+        const seen = new Set();
+        const visit = (session, depth) => {
+          if (seen.has(session.id)) return;
+          seen.add(session.id);
+          entries.push({ session, depth });
+          for (const child of childrenByParent.get(session.id) ?? []) {
+            if (matched.has(child.id)) visit(child, depth + 1);
+          }
+        };
+        const nested = (session) =>
+          session.subagent === true && typeof session.parentSession === 'string' && matched.has(session.parentSession);
+        for (const session of rows) if (!nested(session)) visit(session, 0);
+        // A parent cycle (corrupt log lineage) still renders once, at the root.
+        for (const session of rows) if (!seen.has(session.id)) visit(session, 0);
+        return entries;
+      }, [sessions, query, sort, childrenByParent, byId]);
 
-      const eligibleVisible = React.useMemo(() => visible.filter((session) => !session.live), [visible]);
-      const allSelected = eligibleVisible.length > 0 && eligibleVisible.every((session) => selected.has(session.id));
-      const someSelected = eligibleVisible.some((session) => selected.has(session.id));
+      const eligibleVisible = React.useMemo(() => visible.filter((entry) => !entry.session.live), [visible]);
+      const allSelected = eligibleVisible.length > 0 && eligibleVisible.every((entry) => selected.has(entry.session.id));
+      const someSelected = eligibleVisible.some((entry) => selected.has(entry.session.id));
 
       React.useEffect(() => {
         if (selectAllRef.current !== null) selectAllRef.current.indeterminate = someSelected && !allSelected;
@@ -409,11 +497,39 @@ window.__ModuleLoader__.load({
       const selectedBytes = selectedSessions.reduce((sum, session) => sum + session.bytes, 0);
       const maxBytes = Math.max(1, ...sessions.map((session) => session.bytes));
 
-      const toggle = (id) => {
+      /** The session itself plus every descendant subagent. */
+      const familyOf = (session) => {
+        const out = [session];
+        const stack = [...(childrenByParent.get(session.id) ?? [])];
+        const seen = new Set([session.id]);
+        while (stack.length > 0) {
+          const node = stack.pop();
+          if (seen.has(node.id)) continue;
+          seen.add(node.id);
+          out.push(node);
+          for (const child of childrenByParent.get(node.id) ?? []) stack.push(child);
+        }
+        return out;
+      };
+
+      /** Selecting a parent chat also selects all of its subagents. */
+      const toggleFamily = (session) => {
+        const family = familyOf(session).filter((member) => !member.live);
+        const allOn = family.length > 0 && family.every((member) => selected.has(member.id));
         setSelected((previous) => {
           const next = new Set(previous);
-          if (next.has(id)) next.delete(id);
-          else next.add(id);
+          for (const member of family) {
+            if (allOn) next.delete(member.id);
+            else next.add(member.id);
+          }
+          return next;
+        });
+      };
+
+      const replaceFamily = (session) => {
+        setSelected(() => {
+          const next = new Set();
+          for (const member of familyOf(session)) if (!member.live) next.add(member.id);
           return next;
         });
       };
@@ -422,13 +538,39 @@ window.__ModuleLoader__.load({
         setSelected((previous) => {
           const next = new Set(previous);
           if (allSelected) {
-            for (const session of eligibleVisible) next.delete(session.id);
+            for (const entry of eligibleVisible) next.delete(entry.session.id);
           } else {
-            for (const session of eligibleVisible) next.add(session.id);
+            for (const entry of eligibleVisible) next.add(entry.session.id);
           }
           return next;
         });
       };
+
+      const selectArchived = () => {
+        setSelected((previous) => {
+          const next = new Set(previous);
+          for (const session of sessions) {
+            if (session.archived !== true) continue;
+            for (const member of familyOf(session)) if (!member.live) next.add(member.id);
+          }
+          return next;
+        });
+      };
+
+      const archivedCount = React.useMemo(
+        () => sessions.filter((session) => session.archived === true).length,
+        [sessions],
+      );
+      // Enabled whenever an archived chat (or one of its subagents) can be
+      // selected; a solo archived session that is running contributes nothing.
+      const archivedSelectable = React.useMemo(() => {
+        let count = 0;
+        for (const session of sessions) {
+          if (session.archived !== true) continue;
+          for (const member of familyOf(session)) if (!member.live) count += 1;
+        }
+        return count;
+      }, [sessions, childrenByParent]);
 
       const performDelete = async () => {
         const ids = selectedSessions.map((session) => session.id);
@@ -535,16 +677,29 @@ window.__ModuleLoader__.load({
           label,
         );
 
-      const row = (session) =>
-        h(
+      const row = ({ session, depth }) => {
+        const childCount = (childrenByParent.get(session.id) ?? []).length;
+        const checked = selected.has(session.id);
+        const partial =
+          !checked && [...(descendantIds.get(session.id) ?? [])].some((id) => selected.has(id));
+        const indent = 8 + depth * 26;
+        return h(
           'li',
-          { key: session.id, className: cx('ss-row', session.live && 'ss-row-live') },
+          {
+            key: session.id,
+            className: cx('ss-row', depth > 0 && 'ss-row-child', session.live && 'ss-row-live'),
+            style: depth > 0 ? { '--ss-indent': `${indent}px`, paddingLeft: `${indent}px` } : undefined,
+          },
+          depth > 0 ? h('span', { className: 'ss-branch', 'aria-hidden': 'true' }, '↳') : null,
           h('input', {
             type: 'checkbox',
             className: 'ss-row-check',
-            checked: selected.has(session.id),
+            checked,
+            ref: (node) => {
+              if (node !== null && node !== undefined) node.indeterminate = partial;
+            },
             disabled: session.live,
-            onChange: () => toggle(session.id),
+            onChange: () => toggleFamily(session),
             'aria-label': t('selectRow', { title: session.title ?? session.id }),
             title: session.live ? t('cannotSelectLive') : undefined,
           }),
@@ -561,6 +716,7 @@ window.__ModuleLoader__.load({
                 session.live ? h('span', { className: 'ss-badge ss-badge-live' }, t('live')) : null,
                 session.archived ? h('span', { className: 'ss-badge ss-badge-archived' }, t('archived')) : null,
                 session.subagent ? h('span', { className: 'ss-badge' }, t('subagent')) : null,
+                childCount > 0 ? h('span', { className: 'ss-badge ss-badge-ghost' }, t('subagentCount', { count: childCount })) : null,
                 session.orphan ? h('span', { className: 'ss-badge' }, t('orphan')) : null,
               ),
               h('span', { className: 'ss-row-size' }, formatBytes(session.bytes)),
@@ -571,7 +727,7 @@ window.__ModuleLoader__.load({
                   className: 'ss-row-delete',
                   disabled: session.live,
                   onClick: () => {
-                    setSelected(new Set([session.id]));
+                    replaceFamily(session);
                     setConfirmOpen(true);
                   },
                   'aria-label': t('deleteRow', { title: session.title ?? session.id }),
@@ -596,6 +752,7 @@ window.__ModuleLoader__.load({
             ),
           ),
         );
+      };
 
       let body;
       if (loading && sessions.length === 0) {
@@ -610,7 +767,7 @@ window.__ModuleLoader__.load({
       } else if (visible.length === 0) {
         body = h('div', { className: 'ss-empty', role: 'status' }, h('p', null, t(sessions.length === 0 ? 'empty' : 'noMatches')));
       } else {
-        body = h('ul', { className: 'ss-list', 'aria-busy': loading }, visible.map(row));
+        body = h('ul', { className: 'ss-list', 'aria-busy': loading }, visible.map((entry) => row(entry)));
       }
 
       return h(
@@ -658,6 +815,7 @@ window.__ModuleLoader__.load({
               { className: 'ss-stats' },
               h('span', null, t('total', { count: total })),
               h('span', null, t('usage', { size: formatBytes(totalBytes) })),
+              archivedCount > 0 ? h('span', null, t('archivedCount', { count: archivedCount })) : null,
               hidden > 0 ? h('span', null, t('hidden', { count: hidden })) : null,
             ),
             error !== null && sessions.length > 0 ? h('div', { className: 'ss-error-banner', role: 'alert' }, t('loadError', { message: error })) : null,
@@ -732,15 +890,30 @@ window.__ModuleLoader__.load({
                 ),
               ),
               h(
-                'button',
-                {
-                  ref: deleteRef,
-                  type: 'button',
-                  className: 'ss-btn ss-btn-danger',
-                  disabled: selectedSessions.length === 0 || busy,
-                  onClick: () => setConfirmOpen(true),
-                },
-                t('deleteSelected'),
+                'div',
+                { className: 'ss-selection-actions' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ss-btn',
+                    title: t('selectArchivedHint'),
+                    disabled: archivedSelectable === 0 || busy,
+                    onClick: selectArchived,
+                  },
+                  t('selectArchived'),
+                ),
+                h(
+                  'button',
+                  {
+                    ref: deleteRef,
+                    type: 'button',
+                    className: 'ss-btn ss-btn-danger',
+                    disabled: selectedSessions.length === 0 || busy,
+                    onClick: () => setConfirmOpen(true),
+                  },
+                  t('deleteSelected'),
+                ),
               ),
             ),
             body,

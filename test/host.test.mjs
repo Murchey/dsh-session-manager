@@ -54,6 +54,27 @@ const ctx = {
           eventCount: 1,
           sizeBytes: 0,
         },
+        {
+          // Delegated child: a `session-` id whose header still marks it as a
+          // subagent, so the route must report the header decision, not the id.
+          header: {
+            version: 4, id: 'session-sub-0002', createdAt: 1_700_000_100_000, cwd: 'D:\Test',
+            origin: 'subagent', delegationDepth: 1, parentSession: 'session-archived-9999',
+          },
+          revision: 'rev-sub',
+          eventCount: 2,
+          sizeBytes: 0,
+        },
+        {
+          // User fork: keeps `parentSession` for lineage but stays top-level.
+          header: {
+            version: 4, id: 'session-fork-0003', createdAt: 1_700_000_200_000, cwd: 'D:\Test',
+            parentSession: 'session-archived-9999',
+          },
+          revision: 'rev-fork',
+          eventCount: 3,
+          sizeBytes: 0,
+        },
       ];
     },
     async stat() {
@@ -79,12 +100,20 @@ assert.deepEqual(listRoute.methods, ['GET']);
 const listResponse = await listRoute.fetch(new Request('http://localhost/api/session-shredder/sessions'));
 assert.equal(listResponse.status, 200);
 const listing = await listResponse.json();
-assert.equal(listing.total, 1);
+assert.equal(listing.total, 3);
 assert.equal(listing.totalBytes, 0);
-assert.equal(listing.sessions.length, 1);
-assert.equal(listing.sessions[0].id, 'session-archived-9999');
-assert.equal(listing.sessions[0].archived, true);
-assert.equal(listing.sessions[0].live, false);
+assert.equal(listing.sessions.length, 3);
+const archivedRow = listing.sessions.find((session) => session.id === 'session-archived-9999');
+assert.equal(archivedRow.archived, true);
+assert.equal(archivedRow.live, false);
+assert.equal(archivedRow.subagent, false);
+assert.equal(archivedRow.parentSession, null);
+const subagentRow = listing.sessions.find((session) => session.id === 'session-sub-0002');
+assert.equal(subagentRow.subagent, true, 'header origin wins over the id shape');
+assert.equal(subagentRow.parentSession, 'session-archived-9999');
+const forkRow = listing.sessions.find((session) => session.id === 'session-fork-0003');
+assert.equal(forkRow.subagent, false, 'a fork keeps parentSession but stays top-level');
+assert.equal(forkRow.parentSession, 'session-archived-9999');
 assert.equal(listing.hidden, 0);
 
 const deleteRoute = routes.get('/api/session-shredder/delete');
