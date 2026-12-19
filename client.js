@@ -35,12 +35,15 @@ window.__ModuleLoader__.load({
       selectArchived: '全选已归档',
       selectArchivedHint: '选中所有已归档会话及其子代理',
       subagentCount: '{count} 个子代理',
+      expandChildren: '展开 {count} 个子代理',
+      collapseChildren: '折叠 {count} 个子代理',
       archivedCount: '{count} 个已归档',
       selectAll: '全选可删除的会话',
       selectRow: '选择会话 {title}',
       deleteSelected: '删除所选',
       delete: '删除',
       deleteRow: '删除会话 {title}',
+      menuDelete: '删除会话',
       prune: '清理失效栏目',
       pruningLabel: '清理中…',
       pruneHint: '移除侧边栏中数据已不存在的会话条目',
@@ -55,6 +58,9 @@ window.__ModuleLoader__.load({
       empty: '还没有会话',
       noMatches: '没有匹配的会话',
       loading: '正在读取会话存储…',
+      preparing: '正在准备删除…',
+      missingSession: '该会话已不存在，可能已经被删除。',
+      includesSubagents: '含 {count} 个子代理',
       loadError: '读取失败：{message}',
       retry: '重试',
       deleteTitle: '永久删除会话？',
@@ -64,7 +70,7 @@ window.__ModuleLoader__.load({
       confirmDelete: '永久删除',
       deleting: '正在删除…',
       done: '已永久删除 {count} 个会话，释放 {size}。',
-      partial: '删除完成，但有部分数据未能清理。',
+      partial: '删除未完全成功，部分数据可能仍然残留。',
       failed: '删除失败：{message}',
       details: '详情',
       warnings: '警告',
@@ -94,12 +100,15 @@ window.__ModuleLoader__.load({
       selectArchived: 'Select archived',
       selectArchivedHint: 'Select every archived session and its subagents',
       subagentCount: '{count} subagents',
+      expandChildren: 'Show {count} subagents',
+      collapseChildren: 'Hide {count} subagents',
       archivedCount: '{count} archived',
       selectAll: 'Select all deletable sessions',
       selectRow: 'Select session {title}',
       deleteSelected: 'Delete selected',
       delete: 'Delete',
       deleteRow: 'Delete session {title}',
+      menuDelete: 'Delete session',
       prune: 'Clear stale entries',
       pruningLabel: 'Clearing…',
       pruneHint: 'Remove sidebar entries whose session data no longer exists',
@@ -114,6 +123,9 @@ window.__ModuleLoader__.load({
       empty: 'No sessions yet',
       noMatches: 'No matching sessions',
       loading: 'Reading session storage…',
+      preparing: 'Preparing deletion…',
+      missingSession: 'This session no longer exists; it may already have been deleted.',
+      includesSubagents: 'Includes {count} subagents',
       loadError: 'Could not load: {message}',
       retry: 'Retry',
       deleteTitle: 'Permanently delete sessions?',
@@ -123,7 +135,7 @@ window.__ModuleLoader__.load({
       confirmDelete: 'Delete permanently',
       deleting: 'Deleting…',
       done: 'Permanently deleted {count} sessions and freed {size}.',
-      partial: 'Deletion finished, but some data could not be cleaned up.',
+      partial: 'Deletion did not finish cleanly; some data may remain.',
       failed: 'Delete failed: {message}',
       details: 'Details',
       warnings: 'Warnings',
@@ -168,6 +180,11 @@ window.__ModuleLoader__.load({
 .ss-row-child:hover{background:var(--dsw-alias-bg-layer-1)}
 .ss-row-child .ss-row-title{font-weight:450}
 .ss-branch{flex:none;width:14px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;text-align:center;user-select:none}
+.ss-expand{flex:none;width:18px;height:20px;margin:1px 0 0 -2px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:20px;text-align:center;cursor:pointer}
+.ss-expand:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.ss-expand-spacer{display:inline-block;pointer-events:none}
+.ss-dialog-loading{display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 0 6px;color:var(--dsw-alias-label-secondary)}
+.ss-dialog-loading p{margin:0}
 .ss-badge-ghost{background:transparent;border:.5px solid var(--dsw-alias-border-l1)}
 .ss-row-check{margin-top:3px;accent-color:var(--dsw-alias-brand-primary);width:15px;height:15px;flex:none}
 .ss-row-main{flex:1;min-width:0}
@@ -220,7 +237,8 @@ window.__ModuleLoader__.load({
 .ss-dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .ss-check{display:flex;align-items:flex-start;gap:8px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;cursor:pointer}
 .ss-check input{margin-top:2px;accent-color:var(--dsw-alias-brand-primary);width:15px;height:15px;flex:none}
-.ss-page :focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.ss-page :focus-visible,.ss-overlay :focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.ss-dialog:focus,.ss-dialog:focus-visible{outline:none}
 @media (max-width:620px){.ss-cwd{max-width:100%}.ss-head{flex-direction:column}.ss-head>.ss-btn{align-self:flex-start}}
 `;
 
@@ -269,6 +287,66 @@ window.__ModuleLoader__.load({
       return value ?? {};
     }
 
+    /** Fill host rows with the durable title already held by the session catalog. */
+    function withCatalogTitles(rows, resolveTitle) {
+      if (typeof resolveTitle !== 'function') return rows;
+      return rows.map((session) => {
+        if (typeof session.title === 'string' && session.title !== '') return session;
+        let title;
+        try {
+          title = resolveTitle(session.id);
+        } catch {
+          title = undefined;
+        }
+        return typeof title === 'string' && title !== '' ? { ...session, title } : session;
+      });
+    }
+
+    /** Build parent -> direct subagent children from one session listing. */
+    function buildChildrenByParent(sessions) {
+      const known = new Set(sessions.map((session) => session.id));
+      const map = new Map();
+      for (const session of sessions) {
+        if (session.subagent !== true) continue;
+        const parent = session.parentSession;
+        if (typeof parent !== 'string' || parent === '' || parent === session.id || !known.has(parent)) continue;
+        const list = map.get(parent);
+        if (list === undefined) map.set(parent, [session]);
+        else list.push(session);
+      }
+      for (const list of map.values()) list.sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
+      return map;
+    }
+
+    /** One selected row plus every descendant subagent, depth-first. */
+    function collectFamilyRows(sessions, rootId) {
+      const byId = new Map(sessions.map((session) => [session.id, session]));
+      const root = byId.get(rootId);
+      if (root === undefined) return [];
+      const children = buildChildrenByParent(sessions);
+      const out = [];
+      const seen = new Set();
+      const visit = (session) => {
+        if (seen.has(session.id)) return;
+        seen.add(session.id);
+        out.push(session);
+        for (const child of children.get(session.id) ?? []) visit(child);
+      };
+      visit(root);
+      return out;
+    }
+
+    const sessionsChangedListeners = new Set();
+    function emitSessionsChanged() {
+      for (const listener of [...sessionsChangedListeners]) {
+        try {
+          listener();
+        } catch {
+          // A bad page subscriber must not break the shared confirmation flow.
+        }
+      }
+    }
+
     function ShredderIcon({ size = 16 }) {
       return h(
         'svg',
@@ -310,7 +388,118 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function SessionShredderPage({ t, refreshSessions, pruneStaleSessions }) {
+    /** Shared, view-independent state for the session context-menu delete flow. */
+    function createDeleteFlow(resolveTitle) {
+      const EMPTY = {
+        open: false, nonce: 0, targetId: null, displayTitle: '', phase: 'idle',
+        family: [], bytes: 0, error: null, busy: false, purgeAttachments: true,
+      };
+      let state = EMPTY;
+      let lastRows = [];
+      let sequence = 0;
+      const listeners = new Set();
+      const emit = () => {
+        for (const listener of [...listeners]) {
+          try {
+            listener();
+          } catch {
+            // A bad subscriber must not break the dialog.
+          }
+        }
+      };
+      const setState = (next) => {
+        state = next;
+        emit();
+      };
+      const loadFamily = async (sessionId, displayTitle) => {
+        if (typeof sessionId !== 'string' || sessionId === '') return;
+        const nonce = ++sequence;
+        lastRows = [];
+        setState({ ...EMPTY, nonce, open: true, phase: 'loading', targetId: sessionId, displayTitle: displayTitle ?? '' });
+        try {
+          const value = await requestJson('/api/session-shredder/sessions?titles=0');
+          if (!state.open || state.nonce !== nonce) return;
+          lastRows = withCatalogTitles(Array.isArray(value.sessions) ? value.sessions : [], resolveTitle);
+          const family = collectFamilyRows(lastRows, sessionId);
+          if (family.length === 0) {
+            setState({ ...state, phase: 'missing' });
+            return;
+          }
+          setState({
+            ...state,
+            phase: 'ready',
+            family,
+            bytes: family.reduce((sum, session) => sum + (Number(session.bytes) || 0), 0),
+          });
+        } catch (error) {
+          if (!state.open || state.nonce !== nonce) return;
+          setState({ ...state, phase: 'error', error: error instanceof Error ? error.message : String(error) });
+        }
+      };
+      return {
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        getSnapshot() { return state; },
+        open(target) {
+          if (target === null || typeof target !== 'object') return Promise.resolve();
+          return loadFamily(target.sessionId, typeof target.displayTitle === 'string' ? target.displayTitle : '');
+        },
+        retry() {
+          if (state.busy || typeof state.targetId !== 'string') return Promise.resolve();
+          return loadFamily(state.targetId, state.displayTitle);
+        },
+        dismiss() {
+          if (state.busy) return;
+          sequence += 1;
+          setState({ ...EMPTY, nonce: sequence });
+        },
+        setPurgeAttachments(checked) {
+          if (state.busy || state.phase !== 'ready') return;
+          setState({ ...state, purgeAttachments: checked === true });
+        },
+        async confirm() {
+          if (state.phase !== 'ready' || state.busy || state.family.length === 0) return null;
+          if (state.family.some((session) => session.live === true)) return null;
+          const sessionIds = state.family.map((session) => session.id);
+          const nonce = state.nonce;
+          const expectedBytes = state.bytes;
+          const purgeAttachments = state.purgeAttachments;
+          setState({ ...state, busy: true, error: null });
+          try {
+            const value = await requestJson('/api/session-shredder/delete', {
+              method: 'POST',
+              body: JSON.stringify({ sessionIds, confirm: true, purgeAttachments }),
+            });
+            if (state.nonce !== nonce) return null;
+            const details = [];
+            if (Array.isArray(value.warnings)) details.push(...value.warnings);
+            for (const target of Array.isArray(value.targets) ? value.targets : []) {
+              for (const item of Array.isArray(target.errors) ? target.errors : []) details.push(`${target.id}: ${item}`);
+            }
+            const detailText = details.join('\n');
+            sequence += 1;
+            setState({ ...EMPTY, nonce: sequence });
+            if (value.ok === true) {
+              return {
+                ok: true,
+                deletedCount: sessionIds.length,
+                deletedBytes: typeof value.deletedBytes === 'number' ? value.deletedBytes : expectedBytes,
+                details: detailText,
+              };
+            }
+            return { ok: false, details: detailText };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (state.nonce === nonce) setState({ ...state, busy: false, phase: 'ready', error: message });
+            return { ok: false, error: message, retry: true };
+          }
+        },
+      };
+    }
+
+    function SessionShredderPage({ t, refreshSessions, pruneStaleSessions, getCatalogTitle }) {
       const [sessions, setSessions] = React.useState([]);
       const [total, setTotal] = React.useState(0);
       const [totalBytes, setTotalBytes] = React.useState(0);
@@ -320,6 +509,7 @@ window.__ModuleLoader__.load({
       const [query, setQuery] = React.useState('');
       const [sort, setSort] = React.useState('size');
       const [selected, setSelected] = React.useState(() => new Set());
+      const [expanded, setExpanded] = React.useState(() => new Set());
       const [confirmOpen, setConfirmOpen] = React.useState(false);
       const [purgeAttachments, setPurgeAttachments] = React.useState(true);
       const [busy, setBusy] = React.useState(false);
@@ -330,20 +520,27 @@ window.__ModuleLoader__.load({
       const selectAllRef = React.useRef(null);
       const wasOpen = React.useRef(false);
       const loadingRef = React.useRef(false);
+      const catalogTitleRef = React.useRef(getCatalogTitle);
 
       const load = React.useCallback(async (showLoading = true) => {
-        if (loadingRef.current) return;
+        if (loadingRef.current) return null;
         loadingRef.current = true;
         if (showLoading) setLoading(true);
         try {
-          const value = await requestJson('/api/session-shredder/sessions');
-          setSessions(Array.isArray(value.sessions) ? value.sessions : []);
-          setTotal(typeof value.total === 'number' ? value.total : 0);
-          setTotalBytes(typeof value.totalBytes === 'number' ? value.totalBytes : 0);
+          // The browser already has the catalog's durable titles. Ask the Host
+          // only for disk facts, so page load never opens the session logs.
+          const value = await requestJson('/api/session-shredder/sessions?titles=0');
+          const rawSessions = Array.isArray(value.sessions) ? value.sessions : [];
+          const nextSessions = withCatalogTitles(rawSessions, catalogTitleRef.current);
+          setSessions(nextSessions);
+          setTotal(typeof value.total === 'number' ? value.total : nextSessions.length);
+          setTotalBytes(typeof value.totalBytes === 'number' ? value.totalBytes : nextSessions.reduce((sum, session) => sum + (Number(session.bytes) || 0), 0));
           setHidden(typeof value.hidden === 'number' ? value.hidden : 0);
           setError(null);
+          return nextSessions;
         } catch (loadError) {
           setError(loadError instanceof Error ? loadError.message : String(loadError));
+          return null;
         } finally {
           loadingRef.current = false;
           if (showLoading) setLoading(false);
@@ -352,6 +549,12 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         void load();
+      }, [load]);
+
+      React.useEffect(() => {
+        const listener = () => { void load(false); };
+        sessionsChangedListeners.add(listener);
+        return () => { sessionsChangedListeners.delete(listener); };
       }, [load]);
 
       // The Host derives `live` from its current agent registry. Keep the page
@@ -396,20 +599,7 @@ window.__ModuleLoader__.load({
       // carries `parentSession` for lineage but stays a top-level row, so only
       // entries the Host marks `subagent` are grouped; an orphaned subagent
       // stays a root row with its badge instead of disappearing.
-      const childrenByParent = React.useMemo(() => {
-        const known = new Set(sessions.map((session) => session.id));
-        const map = new Map();
-        for (const session of sessions) {
-          if (session.subagent !== true) continue;
-          const parent = session.parentSession;
-          if (typeof parent !== 'string' || parent === '' || parent === session.id || !known.has(parent)) continue;
-          const list = map.get(parent);
-          if (list === undefined) map.set(parent, [session]);
-          else list.push(session);
-        }
-        for (const list of map.values()) list.sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
-        return map;
-      }, [sessions]);
+      const childrenByParent = React.useMemo(() => buildChildrenByParent(sessions), [sessions]);
 
       const byId = React.useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions]);
 
@@ -430,7 +620,7 @@ window.__ModuleLoader__.load({
         return map;
       }, [sessions, childrenByParent]);
 
-      const visible = React.useMemo(() => {
+      const tree = React.useMemo(() => {
         const needle = query.trim().toLowerCase();
         const matches = (session) =>
           needle === '' ||
@@ -465,26 +655,33 @@ window.__ModuleLoader__.load({
           return (right.createdAt ?? 0) - (left.createdAt ?? 0) || right.bytes - left.bytes;
         });
         const entries = [];
+        const visibleEntries = [];
         const seen = new Set();
-        const visit = (session, depth) => {
+        const searching = needle !== '';
+        const visit = (session, depth, hiddenByCollapse) => {
           if (seen.has(session.id)) return;
           seen.add(session.id);
           entries.push({ session, depth });
+          if (!hiddenByCollapse) visibleEntries.push({ session, depth });
+          const childrenHidden = hiddenByCollapse || (!searching && !expanded.has(session.id));
           for (const child of childrenByParent.get(session.id) ?? []) {
-            if (matched.has(child.id)) visit(child, depth + 1);
+            if (matched.has(child.id)) visit(child, depth + 1, childrenHidden);
           }
         };
         const nested = (session) =>
           session.subagent === true && typeof session.parentSession === 'string' && matched.has(session.parentSession);
-        for (const session of rows) if (!nested(session)) visit(session, 0);
+        for (const session of rows) if (!nested(session)) visit(session, 0, false);
         // A parent cycle (corrupt log lineage) still renders once, at the root.
-        for (const session of rows) if (!seen.has(session.id)) visit(session, 0);
-        return entries;
-      }, [sessions, query, sort, childrenByParent, byId]);
+        for (const session of rows) if (!seen.has(session.id)) visit(session, 0, false);
+        return { entries, visible: visibleEntries };
+      }, [sessions, query, sort, childrenByParent, byId, expanded]);
+      const matchedEntries = tree.entries;
+      const visible = tree.visible;
+      const searching = query.trim() !== '';
 
-      const eligibleVisible = React.useMemo(() => visible.filter((entry) => !entry.session.live), [visible]);
-      const allSelected = eligibleVisible.length > 0 && eligibleVisible.every((entry) => selected.has(entry.session.id));
-      const someSelected = eligibleVisible.some((entry) => selected.has(entry.session.id));
+      const eligibleMatched = React.useMemo(() => matchedEntries.filter((entry) => !entry.session.live), [matchedEntries]);
+      const allSelected = eligibleMatched.length > 0 && eligibleMatched.every((entry) => selected.has(entry.session.id));
+      const someSelected = eligibleMatched.some((entry) => selected.has(entry.session.id));
 
       React.useEffect(() => {
         if (selectAllRef.current !== null) selectAllRef.current.indeterminate = someSelected && !allSelected;
@@ -538,10 +735,20 @@ window.__ModuleLoader__.load({
         setSelected((previous) => {
           const next = new Set(previous);
           if (allSelected) {
-            for (const entry of eligibleVisible) next.delete(entry.session.id);
+            for (const entry of eligibleMatched) next.delete(entry.session.id);
           } else {
-            for (const entry of eligibleVisible) next.add(entry.session.id);
+            for (const entry of eligibleMatched) next.add(entry.session.id);
           }
+          return next;
+        });
+      };
+
+
+      const toggleExpanded = (id) => {
+        setExpanded((previous) => {
+          const next = new Set(previous);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
           return next;
         });
       };
@@ -595,13 +802,20 @@ window.__ModuleLoader__.load({
           });
           setConfirmOpen(false);
           setSelected(new Set());
-          await load();
+          const remainingSessions = await load();
           try {
             // Refresh the Client catalog and drop any row whose data is gone,
-            // including the row just deleted. The manual "clear stale entries"
-            // button remains for leftovers from older sessions.
-            if (typeof pruneStaleSessions === 'function') await pruneStaleSessions();
-            else await refreshSessions?.();
+            // including the row just deleted. Reuse the fresh listing's ids so
+            // this cleanup does not issue a second full list request.
+            if (typeof pruneStaleSessions === 'function') {
+              if (Array.isArray(remainingSessions)) {
+                await pruneStaleSessions(remainingSessions.map((session) => session.id));
+              } else {
+                await pruneStaleSessions();
+              }
+            } else {
+              await refreshSessions?.();
+            }
           } catch {
             // The page already reflects the deletion; a sidebar sync failure is not a purge failure.
           }
@@ -691,6 +905,20 @@ window.__ModuleLoader__.load({
             style: depth > 0 ? { '--ss-indent': `${indent}px`, paddingLeft: `${indent}px` } : undefined,
           },
           depth > 0 ? h('span', { className: 'ss-branch', 'aria-hidden': 'true' }, '↳') : null,
+          childCount > 0 && !searching
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'ss-expand',
+                  'aria-expanded': expanded.has(session.id),
+                  'aria-label': t(expanded.has(session.id) ? 'collapseChildren' : 'expandChildren', { count: childCount }),
+                  title: t(expanded.has(session.id) ? 'collapseChildren' : 'expandChildren', { count: childCount }),
+                  onClick: () => toggleExpanded(session.id),
+                },
+                expanded.has(session.id) ? '▾' : '▸',
+              )
+            : h('span', { className: 'ss-expand ss-expand-spacer', 'aria-hidden': 'true' }),
           h('input', {
             type: 'checkbox',
             className: 'ss-row-check',
@@ -877,7 +1105,7 @@ window.__ModuleLoader__.load({
                   ref: selectAllRef,
                   type: 'checkbox',
                   checked: allSelected,
-                  disabled: eligibleVisible.length === 0,
+                  disabled: eligibleMatched.length === 0,
                   onChange: toggleAll,
                   'aria-label': t('selectAll'),
                 }),
@@ -979,11 +1207,218 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function DeleteConfirmOverlay({ t, flow, notifyMessage, pruneStaleSessions }) {
+      const state = React.useSyncExternalStore(flow.subscribe, flow.getSnapshot);
+      const cancelRef = React.useRef(null);
+      const dialogRef = React.useRef(null);
+      const previousFocusRef = React.useRef(null);
+      const wasOpen = React.useRef(false);
+
+      React.useEffect(() => {
+        if (state.open) {
+          wasOpen.current = true;
+          if (previousFocusRef.current === null && typeof document !== 'undefined') {
+            previousFocusRef.current = document.activeElement ?? null;
+          }
+          const timer = setTimeout(() => cancelRef.current?.focus?.(), 0);
+          return () => clearTimeout(timer);
+        }
+        if (wasOpen.current) {
+          wasOpen.current = false;
+          const previous = previousFocusRef.current;
+          previousFocusRef.current = null;
+          try {
+            if (previous !== null && previous.isConnected !== false) previous.focus?.();
+          } catch {
+            // The original trigger may have been removed while the dialog was open.
+          }
+        }
+        return undefined;
+      }, [state.open]);
+
+      // While deleting every button is disabled. Focus the dialog itself so
+      // Escape and Tab trapping still receive events instead of falling to body.
+      React.useEffect(() => {
+        if (state.open && state.busy === true) dialogRef.current?.focus?.();
+      }, [state.open, state.busy]);
+
+      if (!state.open) return null;
+
+      const busy = state.busy === true;
+      const liveSessions = state.phase === 'ready' && Array.isArray(state.family)
+        ? state.family.filter((session) => session.live === true)
+        : [];
+      const hasLive = liveSessions.length > 0;
+      const liveNames = liveSessions.slice(0, 3).map((session) => session.title ?? session.id).join(', ');
+
+      const onKeyDown = (event) => {
+        if (event.key === 'Escape' && !busy) {
+          event.preventDefault();
+          event.stopPropagation();
+          flow.dismiss();
+          return;
+        }
+        if (event.key !== 'Tab') return;
+        const focusable = [...event.currentTarget.querySelectorAll('button, input, [href], select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
+          (element) => !element.disabled,
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      };
+
+      const confirmDelete = async () => {
+        const outcome = await flow.confirm();
+        if (outcome === null) return;
+        if (outcome.ok) {
+          if (typeof notifyMessage === 'function') {
+            const summary = t('done', { count: outcome.deletedCount, size: formatBytes(outcome.deletedBytes) });
+            notifyMessage(outcome.details ? `${summary}\n${outcome.details}` : summary, true);
+          }
+          try {
+            // Always re-pull the authoritative catalog here: the listing loaded
+            // before this confirmation may be stale, and a session created while
+            // the dialog was open must never be mistaken for a deleted one.
+            if (typeof pruneStaleSessions === 'function') await pruneStaleSessions();
+          } catch {
+            // A catalog refresh failure does not undo the completed purge.
+          }
+          emitSessionsChanged();
+          return;
+        }
+        if (outcome.retry === true) return;
+        if (typeof notifyMessage === 'function') {
+          notifyMessage(`${t('partial')}${outcome.details ? ` ${outcome.details}` : ''}`, false);
+        }
+        emitSessionsChanged();
+        try {
+          if (typeof pruneStaleSessions === 'function') await pruneStaleSessions();
+        } catch {
+          // The toast already reported the partial failure.
+        }
+      };
+
+      let body;
+      if (state.phase === 'loading') {
+        body = [
+          h('h2', { key: 'title', id: 'ss-menu-delete-title' }, t('deleteTitle')),
+          h('div', { key: 'loading', className: 'ss-dialog-loading', role: 'status' }, h('span', { className: 'ss-spinner' }), h('p', null, t('preparing'))),
+        ];
+      } else if (state.phase === 'missing') {
+        body = [
+          h('h2', { key: 'title', id: 'ss-menu-delete-title' }, t('deleteTitle')),
+          h('p', { key: 'missing', role: 'status' }, t('missingSession')),
+        ];
+      } else if (state.phase === 'error') {
+        body = [
+          h('h2', { key: 'title', id: 'ss-menu-delete-title' }, t('deleteTitle')),
+          h('p', { key: 'error', className: 'ss-error', role: 'alert' }, t('loadError', { message: state.error ?? '' })),
+        ];
+      } else {
+        body = [
+          h('h2', { key: 'title', id: 'ss-menu-delete-title' }, t('deleteTitle')),
+          h('p', { key: 'body' }, t('deleteBody', { count: state.family.length, size: formatBytes(state.bytes) })),
+          state.family.length > 1
+            ? h('p', { key: 'includes', className: 'ss-muted' }, t('includesSubagents', { count: state.family.length - 1 }))
+            : null,
+          h(
+            'ul',
+            { key: 'list', className: 'ss-dialog-list' },
+            state.family.slice(0, 8).map((session) => h('li', { key: session.id }, session.title ?? session.id)),
+          ),
+          state.family.length > 8 ? h('p', { key: 'more', className: 'ss-muted' }, `+${state.family.length - 8}`) : null,
+          hasLive
+            ? h('div', { key: 'live', className: 'ss-error-banner', role: 'alert' }, `${t('cannotSelectLive')}${liveNames === '' ? '' : ` ${liveNames}`}`)
+            : null,
+          state.error !== null ? h('div', { key: 'error', className: 'ss-error-banner', role: 'alert' }, t('failed', { message: state.error })) : null,
+          h(
+            'label',
+            { key: 'check', className: 'ss-check' },
+            h('input', {
+              type: 'checkbox',
+              checked: state.purgeAttachments,
+              onChange: (event) => flow.setPurgeAttachments(event.target.checked),
+              disabled: busy,
+            }),
+            h('span', null, t('deleteAttachments')),
+          ),
+          h(
+            'div',
+            { key: 'actions', className: 'ss-dialog-actions' },
+            h('button', { ref: cancelRef, type: 'button', className: 'ss-btn', disabled: busy, onClick: () => flow.dismiss() }, t('cancel')),
+            h(
+              'button',
+              { type: 'button', className: 'ss-btn ss-btn-danger', disabled: busy || hasLive, onClick: () => void confirmDelete() },
+              busy ? t('deleting') : t('confirmDelete'),
+            ),
+          ),
+        ];
+      }
+
+      if (state.phase !== 'ready') {
+        body.push(
+          h(
+            'div',
+            { key: 'actions', className: 'ss-dialog-actions' },
+            state.phase === 'error' ? h('button', { type: 'button', className: 'ss-btn', onClick: () => void flow.retry() }, t('retry')) : null,
+            h(
+              'button',
+              { ref: cancelRef, type: 'button', className: 'ss-btn', onClick: () => flow.dismiss() },
+              t(state.phase === 'loading' ? 'cancel' : 'close'),
+            ),
+          ),
+        );
+      }
+
+      return [
+        h('style', { key: 'session-shredder-overlay-style' }, CSS),
+        h(
+          'div',
+          {
+            key: `session-shredder-overlay-${state.nonce}`,
+            className: 'ss-overlay',
+            onMouseDown: (event) => {
+              if (event.target === event.currentTarget && !busy) flow.dismiss();
+            },
+          },
+          h(
+            'div',
+            {
+              ref: dialogRef,
+              tabIndex: -1,
+              className: 'ss-dialog',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-labelledby': 'ss-menu-delete-title',
+              'aria-busy': busy ? 'true' : undefined,
+              onKeyDown,
+            },
+            ...body,
+          ),
+        ),
+      ];
+    }
+
     return {
-      inject: ['slots', 'locale', 'sessions'],
+      inject: ['slots', 'locale', 'sessions', 'contextMenus'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'session-shredder: dictionaries');
         const t = ctx.locale.bind(NS);
+        const catalogTitle = (id) => {
+          try {
+            const title = ctx.sessions.list.getSnapshot()?.byId?.[id]?.title;
+            return typeof title === 'string' && title !== '' ? title : undefined;
+          } catch {
+            return undefined;
+          }
+        };
         const refreshSessions = async () => {
           try {
             await ctx.sessions.refresh();
@@ -1003,7 +1438,7 @@ window.__ModuleLoader__.load({
           } else {
             // Pull the authoritative list at click time so a session created
             // after this page loaded is never mistaken for a stale row.
-            const data = await requestJson('/api/session-shredder/sessions');
+            const data = await requestJson('/api/session-shredder/sessions?titles=0');
             if (data !== null && typeof data.hidden === 'number' && data.hidden > 0) return -1;
             keep = new Set((Array.isArray(data?.sessions) ? data.sessions : []).map((session) => session.id));
           }
@@ -1021,13 +1456,21 @@ window.__ModuleLoader__.load({
           }
           return stale.length;
         };
+        const notifyMessage = (text, success) => {
+          try {
+            ctx.contextMenus.notify(text, success === true);
+          } catch {
+            // A toast failure must not hide the completed deletion result.
+          }
+        };
+        const deleteFlow = createDeleteFlow(catalogTitle);
         ctx.slots.inject('main', () =>
           ctx.slots.register(
             {
               name: 'main',
               key: 'session-shredder',
               locale: NS,
-              inject: () => ({ refreshSessions, pruneStaleSessions }),
+              inject: () => ({ refreshSessions, pruneStaleSessions, getCatalogTitle: catalogTitle }),
             },
             SessionShredderPage,
           ),
@@ -1043,6 +1486,34 @@ window.__ModuleLoader__.load({
             },
             ShredderIcon,
           ),
+        );
+        ctx.slots.inject('shell.overlay', () =>
+          ctx.slots.register(
+            {
+              name: 'shell.overlay',
+              id: 'session-shredder.delete-confirm',
+              locale: NS,
+              inject: () => ({ flow: deleteFlow, notifyMessage, pruneStaleSessions }),
+            },
+            DeleteConfirmOverlay,
+          ),
+        );
+        ctx.effect(
+          () => ctx.contextMenus.register({
+            id: 'session.session-shredder',
+            target: 'session',
+            order: 700,
+            observe: () => [ctx.locale],
+            resolve: (target) => [{
+              id: 'delete',
+              label: t('menuDelete'),
+              danger: true,
+              separatorBefore: true,
+              afterContent: true,
+              run: () => { void deleteFlow.open(target); },
+            }],
+          }),
+          'session-shredder: session menu item',
         );
       },
     };

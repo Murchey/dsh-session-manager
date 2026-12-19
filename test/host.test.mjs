@@ -146,5 +146,18 @@ const unknown = await callDelete({ sessionIds: ['session-testpurge-0001'], confi
 assert.equal(unknown.status, 409);
 assert.match((await unknown.json()).error, /purge refused/);
 
+// More than 50 targets are no longer rejected by a route-level batch cap.
+const manyUnknown = Array.from({ length: 51 }, (_, index) => `session-unknown-${String(index).padStart(4, '0')}`);
+const many = await callDelete({ sessionIds: manyUnknown, confirm: true });
+assert.equal(many.status, 409, 'the request reaches planning instead of the removed 50-item validator');
+const manyBody = await many.json();
+assert.match(manyBody.error, /purge refused/);
+assert.doesNotMatch(manyBody.error, /at most 50/);
+
+// The browser requests the listing without Host-side title folding.
+const untitledResponse = await listRoute.fetch(new Request('http://localhost/api/session-shredder/sessions?titles=0'));
+assert.equal(untitledResponse.status, 200);
+assert.equal((await untitledResponse.json()).total, 3);
+
 await fs.rm(root, { recursive: true, force: true });
 console.log('host.test.mjs: all checks passed');

@@ -69,7 +69,7 @@ export function apply(ctx, config = {}) {
         },
         limit: {
           type: 'integer',
-          description: 'Maximum rows for action:"list" (1-500). Defaults to the plugin config.',
+          description: 'Maximum rows for action:"list" (any positive integer). Defaults to the plugin config.',
         },
       },
     },
@@ -124,9 +124,15 @@ function registerHttpRoutes(ctx, options) {
       path: '/api/session-shredder/sessions',
       methods: ['GET'],
       requestBody: 'buffered',
-      fetch: async () => {
+      fetch: async (request) => {
         try {
-          const listing = await listSessions(ctx, options, { limit: 500 });
+          // The browser already has the DSH catalog's durable titles; skipping
+          // the Host title fold avoids opening every session log just to paint.
+          const skipTitles = new URL(request.url).searchParams.get('titles') === '0';
+          const listing = await listSessions(ctx, options, {
+            limit: Number.MAX_SAFE_INTEGER,
+            skipTitles,
+          });
           return jsonResponse(200, {
             sessions: listing.shown.map((session) => ({
               id: session.id,
@@ -174,12 +180,10 @@ function registerHttpRoutes(ctx, options) {
           return jsonResponse(400, { error: 'sessionIds must contain strings only' });
         }
         const ids = [...new Set(body.sessionIds)];
-        if (ids.length > options.maxTargets) {
-          return jsonResponse(400, { error: `at most ${options.maxTargets} sessions may be deleted per request` });
-        }
         try {
           const result = await purgeSessions(ctx, options, ids, {
             purgeAttachments: body.purgeAttachments !== false,
+            skipTitles: true,
           });
           const ok = result.verified && result.targets.every((target) => target.errors.length === 0);
           return jsonResponse(200, {

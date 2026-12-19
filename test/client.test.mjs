@@ -67,6 +67,10 @@ const React = {
     const index = store.cursor++;
     store.effects.push({ index, fn });
   },
+  useSyncExternalStore(_subscribe, getSnapshot) {
+    store.cursor++;
+    return getSnapshot();
+  },
 };
 
 const exported = definition.factory((id) => {
@@ -74,12 +78,15 @@ const exported = definition.factory((id) => {
   throw new Error(`unexpected require: ${id}`);
 });
 
-assert.deepEqual(exported.inject, ['slots', 'locale', 'sessions']);
+assert.deepEqual(exported.inject, ['slots', 'locale', 'sessions', 'contextMenus']);
 
 const registered = [];
 const dictionaries = [];
+const menuContributions = [];
+const notifications = [];
 let refreshCalls = 0;
 const removedSessionIds = [];
+const catalogSnapshot = { ids: ['session-keep', 'session-stale'], byId: {} };
 const ctx = {
   effect(callback) {
     return callback();
@@ -90,11 +97,20 @@ const ctx = {
     },
     list: {
       getSnapshot() {
-        return { ids: ['session-keep', 'session-stale'] };
+        return catalogSnapshot;
       },
     },
     handleSessionRemoved(id) {
       removedSessionIds.push(id);
+    },
+  },
+  contextMenus: {
+    register(contribution) {
+      menuContributions.push(contribution);
+      return () => {};
+    },
+    notify(text, success) {
+      notifications.push({ text, success });
     },
   },
   locale: {
@@ -131,6 +147,15 @@ assert.ok(dictionaries[0].dicts.zh.subagentCount.includes('{count}'));
 assert.ok(dictionaries[0].dicts.en.archivedCount.includes('{count}'));
 assert.ok(dictionaries[0].dicts.zh.deleteTitle);
 assert.ok(dictionaries[0].dicts.en.deleteTitle);
+assert.equal(dictionaries[0].dicts.zh.menuDelete, '删除会话');
+assert.equal(dictionaries[0].dicts.en.menuDelete, 'Delete session');
+
+assert.equal(menuContributions.length, 1, 'session context menu contribution registered');
+assert.equal(menuContributions[0].target, 'session');
+assert.equal(menuContributions[0].order, 700, 'delete action follows the built-in Archive item');
+const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
+assert.ok(overlay, 'shell overlay dialog registered');
+assert.equal(typeof overlay.Component, 'function');
 
 const main = registered.find((entry) => entry.slot === 'main');
 const panel = registered.find((entry) => entry.slot === 'sidebar.panellist');
@@ -143,6 +168,7 @@ assert.equal(typeof mainInject.refreshSessions, 'function');
 await mainInject.refreshSessions();
 assert.equal(refreshCalls, 1);
 assert.equal(typeof mainInject.pruneStaleSessions, 'function');
+assert.equal(typeof mainInject.getCatalogTitle, 'function');
 const pruned = await mainInject.pruneStaleSessions(['session-keep']);
 assert.equal(pruned, 1);
 assert.deepEqual(removedSessionIds, ['session-stale']);
@@ -180,12 +206,42 @@ const sessionsFixture = [
   },
 ];
 
+for (const session of sessionsFixture) {
+  catalogSnapshot.byId[session.id] = { title: session.title };
+  delete session.title;
+}
+catalogSnapshot.ids = sessionsFixture.map((session) => session.id);
+removedSessionIds.length = 0;
+
 const fetchCalls = [];
+const deletedSessionIds = new Set();
 globalThis.fetch = async (url, init) => {
   fetchCalls.push({ url, init });
-  const body = url === '/api/session-shredder/sessions'
-    ? { sessions: sessionsFixture, total: 4, totalBytes: 7300, hidden: 0, root: 'D:\\sessions' }
-    : { ok: true, deletedBytes: 7300, warnings: [], targets: [] };
+  const isList = typeof url === 'string' && url.startsWith('/api/session-shredder/sessions');
+  let body;
+  if (isList) {
+    const sessions = sessionsFixture.filter((session) => !deletedSessionIds.has(session.id));
+    body = {
+      sessions,
+      total: sessions.length,
+      totalBytes: sessions.reduce((sum, session) => sum + session.bytes, 0),
+      hidden: 0,
+      root: 'D:\\sessions',
+    };
+  } else if (init?.method === 'POST') {
+    const payload = JSON.parse(init.body);
+    for (const id of payload.sessionIds) deletedSessionIds.add(id);
+    body = {
+      ok: true,
+      deletedBytes: sessionsFixture
+        .filter((session) => payload.sessionIds.includes(session.id))
+        .reduce((sum, session) => sum + session.bytes, 0),
+      warnings: ['attachment objects were retained because the survivor scan was incomplete'],
+      targets: payload.sessionIds.map((id) => ({ id, errors: [] })),
+    };
+  } else {
+    body = { ok: true, deletedBytes: 0, warnings: [], targets: [] };
+  }
   return { ok: true, status: 200, statusText: 'OK', json: async () => body };
 };
 
@@ -198,7 +254,7 @@ async function renderUntilSettled() {
     pending = false;
     store.cursor = 0;
     store.effects = [];
-    tree = main.Component({ t });
+    tree = main.Component({ t, ...mainInject });
     snapshots.push(tree);
     for (const effect of store.effects) {
       if (ranEffects.has(effect.index)) continue;
@@ -251,12 +307,81 @@ assert.ok(view.classes.has('ss-search'), 'search field');
 assert.ok(view.classes.has('ss-select-all'), 'select-all control');
 assert.ok(view.classes.has('ss-btn'), 'buttons');
 assert.ok(view.classes.has('ss-row'), 'session rows render');
-assert.ok([...view.classes].some((name) => name.includes('ss-row-child')), 'subagent rows use the nested row style');
+assert.ok(![...view.classes].some((name) => name.includes('ss-row-child')), 'subagent rows start collapsed');
 assert.ok(view.texts.includes('archivedCount:{"count":1}'), 'archived counter is shown');
+assert.ok(fetchCalls.some((call) => String(call.url).includes('/api/session-shredder/sessions?titles=0')), 'page load skips Host title folding');
+
+const selectAllOf = (value) =>
+  walk(value).elements.find((element) => element.type === 'input' && element.props['aria-label'] === 'selectAll');
+const expandOf = (value) => {
+  const row = rowsOf(value).find((candidate) =>
+    candidate.children.some((child) => child.type === 'button' && String(child.props.className).includes('ss-expand')),
+  );
+  return row?.children.find((child) => child.type === 'button' && String(child.props.className).includes('ss-expand'));
+};
+
+// --- collapsed by default; expanding reveals the subagent tree ------------
+let rows = rowsOf(tree);
+assert.equal(rows.length, 2, 'only top-level rows show before expanding');
+assert.ok(textOf(rows[0]).includes('主会话'), 'catalog title fills the parent row');
+assert.ok(textOf(rows[1]).includes('另一个会话'), 'unrelated chat stays a root row');
+let expandButton = expandOf(tree);
+assert.ok(expandButton, 'a parent row exposes an expand toggle');
+assert.equal(expandButton.props['aria-expanded'], false);
+assert.equal(expandButton.props['aria-label'], 'expandChildren:{"count":2}');
+
+// Select-all includes collapsed descendants, not just the visible rows.
+selectAllOf(tree).props.onChange();
+await renderUntilSettled();
+tree = snapshots[snapshots.length - 1];
+view = walk(tree);
+assert.ok(view.texts.includes('selected:{"count":4,"size":"7.1 KiB"}'), 'select-all includes collapsed subagents');
+expandButton = expandOf(tree);
+expandButton.props.onClick();
+await renderUntilSettled();
+tree = snapshots[snapshots.length - 1];
+rows = rowsOf(tree);
+assert.equal(rows.length, 4, 'expanding shows every subagent row');
+assert.equal(expandOf(tree).props['aria-expanded'], true);
+assert.equal(checkboxOf(rows[1]).props.checked, true, 'hidden subagent was selected with select-all');
+assert.equal(checkboxOf(rows[2]).props.checked, true);
+selectAllOf(tree).props.onChange();
+await renderUntilSettled();
+tree = snapshots[snapshots.length - 1];
+rows = rowsOf(tree);
+assert.equal(checkboxOf(rows[0]).props.checked, false);
+assert.equal(checkboxOf(rows[1]).props.checked, false);
+
+// Collapse, then type a subagent title: search auto-expands the path and
+// clearing the query restores the manual collapsed state.
+expandOf(tree).props.onClick();
+await renderUntilSettled();
+tree = snapshots[snapshots.length - 1];
+assert.equal(rowsOf(tree).length, 2, 'the toggle collapses the subtree again');
+view = walk(tree);
+let searchInput = view.elements.find((element) => element.type === 'input' && element.props.type === 'search');
+searchInput.props.onChange({ target: { value: '子代理 A' } });
+await renderUntilSettled();
+tree = snapshots[snapshots.length - 1];
+rows = rowsOf(tree);
+assert.equal(rows.length, 2, 'search reveals the matched child and its ancestor');
+assert.ok(textOf(rows[1]).includes('子代理 A'));
+assert.equal(expandOf(tree), undefined, 'search results render auto-expanded without a misleading toggle');
+view = walk(tree);
+searchInput = view.elements.find((element) => element.type === 'input' && element.props.type === 'search');
+searchInput.props.onChange({ target: { value: '' } });
+await renderUntilSettled();
+tree = snapshots[snapshots.length - 1];
+rows = rowsOf(tree);
+assert.equal(rows.length, 2, 'clearing search restores the collapsed state');
+assert.ok(textOf(rows[0]).includes('主会话'));
+expandOf(tree).props.onClick();
+await renderUntilSettled();
+tree = snapshots[snapshots.length - 1];
+rows = rowsOf(tree);
+assert.equal(rows.length, 4);
 
 // --- tree order -----------------------------------------------------------
-let rows = rowsOf(tree);
-assert.equal(rows.length, 4, 'every fixture row renders');
 assert.ok(textOf(rows[0]).includes('主会话'), 'parent first');
 assert.ok(textOf(rows[1]).includes('子代理 A'), 'first subagent directly below its parent');
 assert.ok(textOf(rows[2]).includes('子代理 B'), 'second subagent below the first');
@@ -367,6 +492,90 @@ assert.equal(icon.props.width, 18);
 assert.equal(icon.props['aria-hidden'], 'true');
 
 assert.ok(!Object.keys(dictionaries[0].dicts.zh).some((key) => key.length === 0), 'dictionary keys are non-empty');
+
+
+// --- context menu: delete a family directly from the session row menu -----
+for (const cleanup of cleanups.splice(0)) {
+  try { cleanup(); } catch {}
+}
+store.states = [];
+store.refs = [];
+store.effects = [];
+store.cursor = 0;
+ranEffects.clear();
+pending = false;
+
+const menuActions = await menuContributions[0].resolve(
+  { sessionId: 'session-parent-1', displayTitle: '主会话' },
+  new AbortController().signal,
+);
+assert.equal(menuActions.length, 1, 'one session menu action');
+assert.equal(menuActions[0].label, 'menuDelete');
+assert.equal(menuActions[0].danger, true, 'delete action is marked dangerous');
+assert.equal(menuActions[0].separatorBefore, true);
+assert.equal(menuActions[0].afterContent, true, 'delete action belongs to the footer group after Archive');
+
+const overlayInject = overlay.options.inject();
+assert.equal(typeof overlayInject.flow.open, 'function');
+assert.equal(typeof overlayInject.notifyMessage, 'function');
+const callsBeforeMenu = fetchCalls.length;
+menuActions[0].run();
+await new Promise((resolve) => setTimeout(resolve, 0));
+assert.equal(overlayInject.flow.getSnapshot().phase, 'ready', 'menu action prepares the family');
+assert.ok(
+  fetchCalls.length > callsBeforeMenu &&
+    String(fetchCalls[callsBeforeMenu].url).includes('/api/session-shredder/sessions?titles=0'),
+  'menu action opens no per-session title scan',
+);
+
+async function renderOverlayUntilSettled() {
+  let node;
+  for (let pass = 0; pass < 25; pass++) {
+    pending = false;
+    store.cursor = 0;
+    store.effects = [];
+    node = overlay.Component({ t, ...overlayInject });
+    for (const effect of store.effects) {
+      if (ranEffects.has(effect.index)) continue;
+      ranEffects.add(effect.index);
+      const cleanup = effect.fn();
+      if (typeof cleanup === 'function') cleanups.push(cleanup);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (!pending && pass > 0) break;
+  }
+  return node;
+}
+
+let overlayTree = await renderOverlayUntilSettled();
+let overlayView = walk(overlayTree);
+assert.ok(overlayView.texts.includes('deleteTitle'), 'menu confirmation dialog is visible');
+assert.ok(overlayView.texts.includes('deleteBody:{"count":3,"size":"6.8 KiB"}'), 'dialog announces the whole family');
+assert.ok(overlayView.texts.includes('includesSubagents:{"count":2}'), 'dialog names the subagent count');
+assert.ok(overlayView.texts.includes('主会话') && overlayView.texts.includes('子代理 A') && overlayView.texts.includes('子代理 B'), 'dialog lists the family using catalog titles');
+
+const confirmButton = overlayView.elements.find(
+  (element) => element.type === 'button' && element.children.includes('confirmDelete'),
+);
+assert.ok(confirmButton, 'menu dialog has a confirm button');
+const deleteCallsBefore = fetchCalls.length;
+confirmButton.props.onClick();
+assert.equal(overlayInject.flow.getSnapshot().busy, true, 'flow enters busy state while deleting');
+await new Promise((resolve) => setTimeout(resolve, 0));
+
+const postCall = fetchCalls.slice(deleteCallsBefore).find((call) => call.init?.method === 'POST');
+assert.ok(postCall, 'confirm posts to the delete route');
+const postBody = JSON.parse(postCall.init.body);
+assert.equal(postBody.confirm, true);
+assert.equal(postBody.purgeAttachments, true);
+assert.deepEqual(postBody.sessionIds, ['session-parent-1', subagentA, subagentB], 'whole family is deleted, including collapsed subagents');
+assert.equal(notifications.length, 1, 'success toast is shown');
+assert.equal(notifications[0].success, true);
+assert.ok(notifications[0].text.startsWith('done:{"count":3,"size":"6.8 KiB"}'), 'success summary is shown');
+assert.ok(notifications[0].text.includes('attachment objects were retained'), 'success warnings are surfaced instead of discarded');
+assert.deepEqual([...removedSessionIds].sort(), [subagentA, subagentB, 'session-parent-1'], 'sidebar catalog drops the deleted family');
+assert.equal(overlayInject.flow.getSnapshot().open, false, 'dialog closes after success');
+assert.equal(await renderOverlayUntilSettled(), null, 'closed dialog renders nothing');
 
 for (const cleanup of cleanups) {
   try {

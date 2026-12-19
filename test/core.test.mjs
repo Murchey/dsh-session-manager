@@ -52,15 +52,16 @@ const sharedHex = 'ab'.repeat(32);
 const targetOnlyHex = 'cd'.repeat(32);
 const survivorHex = 'ef'.repeat(32);
 
-function makePersistence(eventsById) {
+function makePersistence(eventsById, { ids = [targetId, survivorId], opened } = {}) {
   return {
     async list() {
-      return [snapshot(targetId), snapshot(survivorId)];
+      return ids.map((id) => snapshot(id));
     },
     async stat(id) {
-      return id === targetId || id === survivorId ? snapshot(id) : undefined;
+      return ids.includes(id) ? snapshot(id) : undefined;
     },
     async open(id) {
+      if (opened !== undefined) opened[id] = (opened[id] ?? 0) + 1;
       const events = eventsById[id];
       if (events === undefined) throw new Error(`not found: ${id}`);
       let closed = false;
@@ -207,6 +208,34 @@ async function main() {
   assert.equal(listing.shown.find((row) => row.id === targetId).subagent, false, 'a top-level chat is not a subagent');
   assert.equal(listing.shown.find((row) => row.id === bareId).subagent, true, 'a bare-UUID session is a subagent');
 
+  // -- batch title folding -------------------------------------------------
+  const titleCalls = [];
+  const titleCtx = {
+    ...ctx,
+    get(name) {
+      if (name === 'sessionQuery') {
+        return {
+          async readTitleSnapshots(ids) {
+            titleCalls.push([...ids]);
+            return ids.map((id) => id === targetId
+              ? { sessionId: id, status: 'fulfilled', value: { title: { title: 'Target title' } } }
+              : { sessionId: id, status: 'fulfilled', value: {} });
+          },
+        };
+      }
+      return ctx.get(name);
+    },
+  };
+  const titledListing = await listSessions(titleCtx, options, { limit: 10 });
+  assert.equal(titleCalls.length, 1, 'one batched title read for the whole listing');
+  assert.equal(titleCalls[0].length, titledListing.total);
+  assert.equal(titledListing.shown.find((row) => row.id === targetId).title, 'Target title');
+  await listSessions(titleCtx, options, { limit: 10, skipTitles: true });
+  assert.equal(titleCalls.length, 1, 'skipTitles avoids opening session logs just for titles');
+  const skippedPlan = await planPurge(titleCtx, options, [targetId], { skipTitles: true });
+  assert.equal(skippedPlan.targets[0].title, undefined);
+  assert.equal(titleCalls.length, 1, 'plan can also skip title folding');
+
   const changingRunningIds = [];
   const dynamicCtx = makeContext(persistence, { runningIds: changingRunningIds });
   let dynamicListing = await listSessions(dynamicCtx, options, { limit: 10 });
@@ -302,6 +331,57 @@ async function main() {
   );
 
   await assert.rejects(purgeSessions(ctx, options, ['../escape'], {}), /invalid session id/);
+
+  // -- default batch cap is gone; an explicit configured cap still applies --
+  const unlimitedOptions = resolveOptions({
+    dataDir, attachmentMinAgeMs: 0, requireApproval: false,
+  });
+  assert.equal(unlimitedOptions.maxTargets, Number.POSITIVE_INFINITY);
+  assert.equal(options.maxTargets, 10);
+  const manyIds = Array.from({ length: 51 }, (_, index) => `session-cap-${String(index).padStart(4, '0')}`);
+  const capProject = path.join(unlimitedOptions.sessionsRoot, '--D-Projects-CapTest--');
+  for (const id of manyIds) {
+    await writeFile(path.join(capProject, encodeSegment(id), 'session.v4.jsonl.zstd'), 'x');
+  }
+  const manyPersistence = makePersistence({}, { ids: manyIds });
+  const manyCtx = makeContext(manyPersistence);
+  await assert.rejects(planPurge(manyCtx, options, manyIds), /at most 10 sessions/);
+  const manyPlan = await planPurge(manyCtx, unlimitedOptions, manyIds);
+  assert.equal(manyPlan.targets.length, 51, 'a 51-session batch is planned without a default cap');
+  assert.equal(manyPlan.blockers.length, 0);
+  const manyResult = await purgeSessions(manyCtx, unlimitedOptions, manyIds, { purgeAttachments: false });
+  assert.equal(manyResult.verified, true);
+  assert.equal(manyResult.targets.length, 51);
+  for (const id of manyIds) {
+    assert.equal(await exists(path.join(capProject, encodeSegment(id))), false, `${id} was removed in the 51-session batch`);
+  }
+
+  // -- attachment reference scans are cached per session revision ----------
+  const cacheTargetId = 'session-cache-target-0005';
+  const cacheSurvivorId = 'session-cache-survivor-0006';
+  const cacheHex = '12'.repeat(32);
+  await writeAttachment(cacheHex);
+  await writeFile(path.join(options.sessionsRoot, '--D-Projects-CacheTest--', encodeSegment(cacheTargetId), 'session.v4.jsonl.zstd'), 'cache target');
+  await writeFile(path.join(options.sessionsRoot, '--D-Projects-CacheTest--', encodeSegment(cacheSurvivorId), 'session.v4.jsonl.zstd'), 'cache survivor');
+  const cacheOpened = {};
+  const cachePersistence = makePersistence({
+    [cacheTargetId]: [attachmentRef(cacheHex)],
+    [cacheSurvivorId]: [attachmentRef(cacheHex)],
+  }, { ids: [cacheTargetId, cacheSurvivorId], opened: cacheOpened });
+  const cacheCtx = makeContext(cachePersistence);
+  const firstCachePurge = await purgeSessions(cacheCtx, unlimitedOptions, [cacheTargetId], {
+    currentSessionId: 'session-current', purgeAttachments: true,
+  });
+  assert.equal(firstCachePurge.verified, true);
+  assert.equal(firstCachePurge.attachments.keptShared, 1, 'still-referenced attachment is kept');
+  assert.equal(cacheOpened[cacheTargetId], 1, 'the target log is scanned once');
+  assert.equal(cacheOpened[cacheSurvivorId], 1, 'the survivor log is scanned once');
+  const secondCachePurge = await purgeSessions(cacheCtx, unlimitedOptions, [cacheSurvivorId], {
+    currentSessionId: 'session-current', purgeAttachments: true,
+  });
+  assert.equal(secondCachePurge.verified, true);
+  assert.equal(cacheOpened[cacheTargetId], 1, 'the revision-keyed target scan is reused');
+  assert.equal(cacheOpened[cacheSurvivorId], 1, 'the revision-keyed survivor scan is reused');
 
   await fs.rm(root, { recursive: true, force: true });
   console.log('core.test.mjs: all checks passed');

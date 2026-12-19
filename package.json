@@ -1,6 +1,6 @@
 {
   "name": "@murchey/dsh-session-manager",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "基于 DeepSeek Harness 的会话存储管理插件：查看会话磁盘占用、永久删除会话，并清理侧边栏失效条目。",
   "type": "module",
   "exports": {
@@ -28,6 +28,7 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-context-menu",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-sidebar"
