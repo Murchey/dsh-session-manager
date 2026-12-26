@@ -389,7 +389,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Shared, view-independent state for the session context-menu delete flow. */
-    function createDeleteFlow(resolveTitle) {
+    function createDeleteFlow(resolveTitle, archiveTarget) {
       const EMPTY = {
         open: false, nonce: 0, targetId: null, displayTitle: '', phase: 'idle',
         family: [], bytes: 0, error: null, busy: false, purgeAttachments: true,
@@ -463,11 +463,19 @@ window.__ModuleLoader__.load({
           if (state.phase !== 'ready' || state.busy || state.family.length === 0) return null;
           if (state.family.some((session) => session.live === true)) return null;
           const sessionIds = state.family.map((session) => session.id);
+          const targetId = state.targetId;
           const nonce = state.nonce;
           const expectedBytes = state.bytes;
           const purgeAttachments = state.purgeAttachments;
           setState({ ...state, busy: true, error: null });
           try {
+            // DSH deletes an archived session almost instantly. Archive the
+            // clicked session first, exactly like the sidebar's archive action,
+            // so its retained view/agent state is released before the purge.
+            // Archive refusal aborts here; the dialog stays open with its error.
+            if (typeof archiveTarget === 'function' && typeof targetId === 'string') {
+              await archiveTarget(targetId);
+            }
             const value = await requestJson('/api/session-shredder/delete', {
               method: 'POST',
               body: JSON.stringify({ sessionIds, confirm: true, purgeAttachments }),
@@ -1407,7 +1415,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'sessions', 'contextMenus'],
+      inject: ['slots', 'locale', 'sessions', 'contextMenus', 'uiWorkspace'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'session-shredder: dictionaries');
         const t = ctx.locale.bind(NS);
@@ -1463,7 +1471,12 @@ window.__ModuleLoader__.load({
             // A toast failure must not hide the completed deletion result.
           }
         };
-        const deleteFlow = createDeleteFlow(catalogTitle);
+        // Direct menu deletion mirrors "archive then delete": the user has
+        // already confirmed the irreversible delete, so archive may also stop
+        // remaining activity before the session is purged.
+        const archiveTargetBeforeDelete = (sessionId) =>
+          ctx.uiWorkspace.archiveSession(sessionId, { stopActivity: true });
+        const deleteFlow = createDeleteFlow(catalogTitle, archiveTargetBeforeDelete);
         ctx.slots.inject('main', () =>
           ctx.slots.register(
             {

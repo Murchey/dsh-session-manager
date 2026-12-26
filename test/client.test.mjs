@@ -78,12 +78,15 @@ const exported = definition.factory((id) => {
   throw new Error(`unexpected require: ${id}`);
 });
 
-assert.deepEqual(exported.inject, ['slots', 'locale', 'sessions', 'contextMenus']);
+assert.deepEqual(exported.inject, ['slots', 'locale', 'sessions', 'contextMenus', 'uiWorkspace']);
 
 const registered = [];
 const dictionaries = [];
 const menuContributions = [];
 const notifications = [];
+const archiveCalls = [];
+const operationLog = [];
+let archiveFailure = null;
 let refreshCalls = 0;
 const removedSessionIds = [];
 const catalogSnapshot = { ids: ['session-keep', 'session-stale'], byId: {} };
@@ -111,6 +114,13 @@ const ctx = {
     },
     notify(text, success) {
       notifications.push({ text, success });
+    },
+  },
+  uiWorkspace: {
+    async archiveSession(sessionId, options) {
+      archiveCalls.push({ sessionId, options });
+      operationLog.push(`archive:${sessionId}`);
+      if (archiveFailure !== null) throw archiveFailure;
     },
   },
   locale: {
@@ -217,6 +227,7 @@ const fetchCalls = [];
 const deletedSessionIds = new Set();
 globalThis.fetch = async (url, init) => {
   fetchCalls.push({ url, init });
+  operationLog.push(`fetch:${String(init?.method ?? 'GET')}:${String(url)}`);
   const isList = typeof url === 'string' && url.startsWith('/api/session-shredder/sessions');
   let body;
   if (isList) {
@@ -559,12 +570,24 @@ const confirmButton = overlayView.elements.find(
 );
 assert.ok(confirmButton, 'menu dialog has a confirm button');
 const deleteCallsBefore = fetchCalls.length;
+const operationsBeforeConfirm = operationLog.length;
 confirmButton.props.onClick();
 assert.equal(overlayInject.flow.getSnapshot().busy, true, 'flow enters busy state while deleting');
+assert.equal(archiveCalls.length, 1, 'direct menu delete archives the clicked session first');
+assert.equal(archiveCalls[0].sessionId, 'session-parent-1', 'only the clicked session is archived before its family is deleted');
+assert.equal(archiveCalls[0].options.stopActivity, true, 'residual activity may be stopped during archive');
+assert.equal(fetchCalls.length, deleteCallsBefore, 'the delete request waits for archive to finish');
 await new Promise((resolve) => setTimeout(resolve, 0));
 
 const postCall = fetchCalls.slice(deleteCallsBefore).find((call) => call.init?.method === 'POST');
-assert.ok(postCall, 'confirm posts to the delete route');
+assert.ok(postCall, 'confirm posts to the delete route after archiving');
+const deleteFlowOps = operationLog
+  .slice(operationsBeforeConfirm)
+  .filter((entry) => entry.startsWith('archive:') || entry.startsWith('fetch:POST:'));
+assert.deepEqual(deleteFlowOps, [
+  'archive:session-parent-1',
+  'fetch:POST:/api/session-shredder/delete',
+], 'archive completes before the irreversible delete request');
 const postBody = JSON.parse(postCall.init.body);
 assert.equal(postBody.confirm, true);
 assert.equal(postBody.purgeAttachments, true);
@@ -576,6 +599,27 @@ assert.ok(notifications[0].text.includes('attachment objects were retained'), 's
 assert.deepEqual([...removedSessionIds].sort(), [subagentA, subagentB, 'session-parent-1'], 'sidebar catalog drops the deleted family');
 assert.equal(overlayInject.flow.getSnapshot().open, false, 'dialog closes after success');
 assert.equal(await renderOverlayUntilSettled(), null, 'closed dialog renders nothing');
+
+// An archive refusal must stop before the destructive request.
+archiveFailure = new Error('archive refused by test');
+await overlayInject.flow.open({ sessionId: 'session-other-2', displayTitle: '另一个会话' });
+assert.equal(overlayInject.flow.getSnapshot().phase, 'ready');
+const postsBeforeArchiveFailure = fetchCalls.filter((call) => call.init?.method === 'POST').length;
+const archiveFailed = await overlayInject.flow.confirm();
+assert.equal(archiveFailed.ok, false);
+assert.equal(archiveFailed.retry, true);
+assert.match(overlayInject.flow.getSnapshot().error, /archive refused by test/);
+assert.equal(overlayInject.flow.getSnapshot().busy, false);
+assert.equal(overlayInject.flow.getSnapshot().open, true, 'dialog stays open after archive failure');
+assert.equal(
+  fetchCalls.filter((call) => call.init?.method === 'POST').length,
+  postsBeforeArchiveFailure,
+  'archive failure never sends the delete request',
+);
+assert.equal(archiveCalls.length, 2, 'the failed archive was attempted once');
+archiveFailure = null;
+overlayInject.flow.dismiss();
+assert.equal(overlayInject.flow.getSnapshot().open, false);
 
 for (const cleanup of cleanups) {
   try {
